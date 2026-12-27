@@ -128,7 +128,9 @@ pub fn compute_layout(
     }
     let mut lo = MIN_SHRINK;
     let mut hi = 1.0f32;
-    for _ in 0..24 {
+    // 16 halvings resolve the scale to ~0.00002 (far below one pixel even on
+    // a 4K panel) while cutting the full layout passes by a third.
+    for _ in 0..16 {
         let mid = (lo + hi) * 0.5;
         let m = layout_at(work, dpi_scale * mid, sources);
         if m.form_w <= max_w && m.form_h <= max_h {

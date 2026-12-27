@@ -1,7 +1,7 @@
 //! Large, sharp app icons from the executable, falling back to the window's own icon.
 
 use crate::platform::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 
 #[derive(Clone, Copy, Debug)]
@@ -10,8 +10,14 @@ pub struct IconRef {
     pub owned: bool,
 }
 
+const MAX_HWND_CACHE: usize = 64;
+const MAX_PATH_CACHE: usize = 96;
+
 pub struct IconCache {
     by_path: HashMap<String, IconRef>,
+    /// `(lower-case exe path, icon)` per window, so repeat lookups (every
+    /// Alt+Tab list build, hover) do not open the process again.
+    by_hwnd: HashMap<HWND, (String, IconRef)>,
     generic: Option<IconRef>,
 }
 
@@ -19,23 +25,68 @@ impl IconCache {
     pub fn new() -> Self {
         Self {
             by_path: HashMap::new(),
+            by_hwnd: HashMap::new(),
             generic: None,
         }
     }
 
     pub fn get(&mut self, hwnd: HWND) -> Option<IconRef> {
-        if let Some(path) = exe_path_for(hwnd) {
-            let key = path.to_ascii_lowercase();
-            if let Some(icon) = self.by_path.get(&key) {
-                return Some(*icon);
-            }
-            let found = from_shell(&path).or_else(|| from_window(hwnd));
-            if let Some(icon) = found {
-                self.by_path.insert(key, icon);
-                return Some(icon);
+        if let Some((_, icon)) = self.by_hwnd.get(&hwnd) {
+            return Some(*icon);
+        }
+        let Some(path) = exe_path_for(hwnd) else {
+            return from_window(hwnd).or_else(|| self.generic_icon());
+        };
+        let key = path.to_ascii_lowercase();
+        let icon = match self.path_icon(&key, &path, hwnd) {
+            Some(icon) => icon,
+            None => self.generic_icon()?,
+        };
+        if hwnd != 0 {
+            self.by_hwnd.insert(hwnd, (key, icon));
+            self.trim();
+        }
+        Some(icon)
+    }
+
+    fn path_icon(&mut self, key: &str, path: &str, hwnd: HWND) -> Option<IconRef> {
+        if let Some(icon) = self.by_path.get(key) {
+            return Some(*icon);
+        }
+        let icon = from_shell(path).or_else(|| from_window(hwnd))?;
+        self.by_path.insert(key.to_owned(), icon);
+        Some(icon)
+    }
+
+    /// Keeps both caches bounded: drops dead windows first, then destroys
+    /// icons whose exe path is no longer referenced by any cached window.
+    fn trim(&mut self) {
+        if self.by_hwnd.len() > MAX_HWND_CACHE {
+            self.by_hwnd.retain(|&h, _| window::is_window(h));
+            if self.by_hwnd.len() > MAX_HWND_CACHE {
+                self.by_hwnd.clear();
             }
         }
-        from_window(hwnd).or_else(|| self.generic_icon())
+        if self.by_path.len() > MAX_PATH_CACHE {
+            let live: HashSet<String> = self.by_hwnd.values().map(|(key, _)| key.clone()).collect();
+            let mut removed: Vec<IconRef> = Vec::new();
+            self.by_path.retain(|key, icon| {
+                if live.contains(key) {
+                    true
+                } else {
+                    removed.push(*icon);
+                    false
+                }
+            });
+            for icon in removed {
+                if icon.owned && icon.hicon != 0 {
+                    // SAFETY: owned icon created by the shell lookup.
+                    unsafe {
+                        DestroyIcon(icon.hicon);
+                    }
+                }
+            }
+        }
     }
 
     fn generic_icon(&mut self) -> Option<IconRef> {

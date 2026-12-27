@@ -17,7 +17,7 @@ use std::time::Instant;
 #[derive(Clone)]
 pub struct WindowItem {
     pub hwnd: HWND,
-    pub title: Vec<u16>,
+    pub title: Arc<[u16]>,
     pub icon: Option<IconRef>,
     /// Cached last frame for a minimized window, when one was captured.
     pub snapshot: Option<Arc<SnapshotImage>>,
@@ -102,6 +102,7 @@ struct UiState {
     hover: i32,
     scale: f32,
     font: HFONT,
+    font_scale: f32,
     thumbs: Vec<Option<OwnedThumbnail>>,
     sources: Vec<SourceSize>,
     metrics: Option<LayoutMetrics>,
@@ -193,6 +194,7 @@ pub fn ensure_created() -> Option<HWND> {
             hover: -1,
             scale: 1.0,
             font: 0,
+            font_scale: 0.0,
             thumbs: Vec::new(),
             sources: Vec::new(),
             metrics: None,
@@ -229,7 +231,7 @@ fn start_anim(st: &mut UiState) {
     if !st.anim_on {
         // SAFETY: timer id 1 on our window; no callback procedure needed.
         unsafe {
-            SetTimer(st.hwnd, 1, 10, None);
+            SetTimer(st.hwnd, 1, 16, None);
         }
         st.anim_on = true;
     }
@@ -274,7 +276,6 @@ impl UiState {
             ShowWindow(self.hwnd, SW_HIDE);
         }
         release_thumbs(self);
-        self.canvas = None;
     }
 
     fn fade_out_locked(&mut self) {
@@ -416,7 +417,6 @@ pub fn show_on(monitor: HMONITOR, items: &[WindowItem], selected: i32, items_id:
     }
     let was_visible = st.visible;
     release_thumbs(st);
-    st.canvas = None;
     st.items = items.to_vec();
     st.items_id = items_id;
     st.monitor = monitor;
@@ -455,34 +455,37 @@ pub fn show_on(monitor: HMONITOR, items: &[WindowItem], selected: i32, items_id:
     // Effective scale: dpi scale times any shrink factor.
     st.scale = metrics.scale;
 
-    if st.font != 0 {
-        // SAFETY: font created by us.
-        unsafe {
-            DeleteObject(st.font);
+    if (st.font_scale - st.scale).abs() > 0.0005 || st.font == 0 {
+        if st.font != 0 {
+            // SAFETY: font created by us.
+            unsafe {
+                DeleteObject(st.font);
+            }
+            st.font = 0;
         }
-        st.font = 0;
+        let font_height = -((12.0 * st.scale).round() as i32).max(1);
+        let face = wide("Segoe UI");
+        // SAFETY: valid face string.
+        st.font = unsafe {
+            CreateFontW(
+                font_height,
+                0,
+                0,
+                0,
+                400,
+                0,
+                0,
+                0,
+                1,
+                0,
+                0,
+                5, // CLEARTYPE_QUALITY
+                0,
+                face.as_ptr(),
+            )
+        };
+        st.font_scale = st.scale;
     }
-    let font_height = -((12.0 * st.scale).round() as i32).max(1);
-    let face = wide("Segoe UI");
-    // SAFETY: valid face string.
-    st.font = unsafe {
-        CreateFontW(
-            font_height,
-            0,
-            0,
-            0,
-            400,
-            0,
-            0,
-            0,
-            1,
-            0,
-            0,
-            5, // CLEARTYPE_QUALITY
-            0,
-            face.as_ptr(),
-        )
-    };
 
     for (i, thumb) in thumbs.iter().enumerate() {
         if let Some(thumb) = thumb {
@@ -621,8 +624,77 @@ unsafe fn rounded_frame(hdc: HDC, r: Rect, radius: i32, color: u32, width: i32) 
     }
 }
 
-/// Draws tiles, highlight, icons and titles in opaque GDI over the already
-/// copied glass background.
+/// Draws one tile's icon/title header and preview placeholder (or cached
+/// snapshot) at its absolute rect inside the panel.
+unsafe fn draw_tile_content(hdc: HDC, st: &UiState, i: usize, tile: Rect) {
+    let Some(metrics) = st.metrics.as_ref() else {
+        return;
+    };
+    let Some(item) = st.items.get(i) else {
+        return;
+    };
+    // SAFETY: GDI drawing into our DIB memory DC with valid handles.
+    unsafe {
+        let pad = st.s(8);
+        let header = st.s(28);
+        let icon = st.s(16).max(1);
+        if let Some(icon_ref) = &item.icon {
+            DrawIconEx(
+                hdc,
+                tile.x + pad,
+                tile.y + pad + (header - icon) / 2 - st.s(2),
+                icon_ref.hicon,
+                icon,
+                icon,
+                0,
+                0,
+                DI_NORMAL,
+            );
+        }
+        if !item.title.is_empty() {
+            let mut tr = RECT {
+                left: tile.x + pad + icon + st.s(8),
+                top: tile.y + pad,
+                right: tile.x + pad + icon + st.s(8) + (tile.w - 2 * pad - icon - st.s(8)),
+                bottom: tile.y + pad + header - st.s(4),
+            };
+            DrawTextW(
+                hdc,
+                item.title.as_ptr(),
+                -1,
+                &mut tr,
+                DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
+            );
+        }
+        let no_thumb = st.thumbs.get(i).map(|t| t.is_none()).unwrap_or(true);
+        if no_thumb {
+            if let Some(&p) = metrics.previews.get(i) {
+                if let Some(snap) = &item.snapshot {
+                    // Minimized window: last captured frame instead of a blank tile.
+                    snapshots::draw_snapshot(hdc, p, snap);
+                } else {
+                    rounded_fill(hdc, p, st.s(4).max(1), rgb(44, 44, 44));
+                    let big = st.s(48).max(1);
+                    if let Some(icon_ref) = &item.icon {
+                        DrawIconEx(
+                            hdc,
+                            p.x + (p.w - big) / 2,
+                            p.y + (p.h - big) / 2,
+                            icon_ref.hicon,
+                            big,
+                            big,
+                            0,
+                            0,
+                            DI_NORMAL,
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Draws the whole mosaic: background, hover/highlight fills, and every tile.
 fn draw_content(hdc: HDC, st: &UiState, cw: i32, ch: i32) {
     // SAFETY: GDI drawing into our DIB memory DC.
     unsafe {
@@ -664,69 +736,140 @@ fn draw_content(hdc: HDC, st: &UiState, cw: i32, ch: i32) {
             }
             SetBkMode(hdc, TRANSPARENT);
             SetTextColor(hdc, rgb(255, 255, 255));
-            let pad = st.s(8);
-            let header = st.s(28);
-            let icon = st.s(16).max(1);
-            for (i, item) in st.items.iter().enumerate() {
+            for (i, _) in st.items.iter().enumerate() {
                 let Some(&tile) = metrics.tiles.get(i) else {
                     break;
                 };
-                if let Some(icon_ref) = &item.icon {
-                    DrawIconEx(
-                        hdc,
-                        tile.x + pad,
-                        tile.y + pad + (header - icon) / 2 - st.s(2),
-                        icon_ref.hicon,
-                        icon,
-                        icon,
-                        0,
-                        0,
-                        DI_NORMAL,
-                    );
+                draw_tile_content(hdc, st, i, tile);
+            }
+        }
+    }
+}
+
+/// Bounds of a possibly fractional highlight rect, padded for the frame pen
+/// and antialiasing so the previous frame is fully erased.
+fn cover_rect(r: RectF) -> Option<Rect> {
+    if r.is_empty() {
+        return None;
+    }
+    let x = r.x.floor() as i32 - 2;
+    let y = r.y.floor() as i32 - 2;
+    let right = (r.x + r.w).ceil() as i32 + 2;
+    let bottom = (r.y + r.h).ceil() as i32 + 2;
+    Some(Rect::new(x, y, right - x, bottom - y))
+}
+
+fn rects_intersect(a: Rect, b: Rect) -> bool {
+    a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom()
+}
+
+/// Clips `r` to the canvas, keeping the rounded corner squares untouched so
+/// their carved alpha never gets overwritten by a partial redraw.
+fn clamp_to_canvas(r: Rect, w: i32, h: i32, inset: i32) -> Option<Rect> {
+    let x = r.x.max(inset);
+    let y = r.y.max(inset);
+    let right = r.right().min(w - inset);
+    let bottom = r.bottom().min(h - inset);
+    if right > x && bottom > y {
+        Some(Rect::new(x, y, right - x, bottom - y))
+    } else {
+        None
+    }
+}
+
+/// Re-composites only `regions` (tile rects or the sliding highlight): clears
+/// them to the panel background, redraws the tiles overlapping them and
+/// re-applies the constant alpha there, instead of rebuilding the whole
+/// canvas on every animation or hover frame.
+fn redraw_regions_locked(st: &mut UiState, regions: &[Rect]) {
+    let Some(metrics) = st.metrics.as_ref() else {
+        return;
+    };
+    let (cw, ch) = (metrics.form_w, metrics.form_h);
+    if st.canvas.is_none() {
+        return;
+    }
+    let radius = (10.0 * st.scale).clamp(4.0, 20.0) as i32;
+    let mut dirty: Vec<Rect> = Vec::new();
+    for &r in regions {
+        if let Some(c) = clamp_to_canvas(r, cw, ch, radius) {
+            dirty.push(c);
+        }
+    }
+    if dirty.is_empty() {
+        return;
+    }
+    let hits: Vec<usize> = metrics
+        .tiles
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| dirty.iter().any(|d| rects_intersect(**t, *d)))
+        .map(|(i, _)| i)
+        .collect();
+    let hover = st.hover;
+    let selected = st.selected;
+    let hl_rect = Rect::roundf(st.hl);
+    let hl_nonempty = !st.hl.is_empty();
+    let pen_w = ((2.5 * st.scale).round() as i32).max(2);
+    let Some(canvas) = st.canvas.take() else {
+        return;
+    };
+    // SAFETY: GDI drawing into our DIB memory DC and direct pixel access to
+    // its top-down 32bpp buffer, both owned by `canvas`.
+    unsafe {
+        let bg = CreateSolidBrush(rgb(32, 32, 32));
+        if bg != 0 {
+            for d in &dirty {
+                let rc = RECT {
+                    left: d.x,
+                    top: d.y,
+                    right: d.right(),
+                    bottom: d.bottom(),
+                };
+                FillRect(canvas.dc, &rc, bg);
+            }
+            DeleteObject(bg);
+        }
+        if hover >= 0 && hover != selected {
+            if let Some(&tile) = metrics.tiles.get(hover as usize) {
+                if dirty.iter().any(|d| rects_intersect(tile, *d)) {
+                    rounded_fill(canvas.dc, tile, radius, rgb(46, 46, 46));
                 }
-                if !item.title.is_empty() {
-                    let mut tr = RECT {
-                        left: tile.x + pad + icon + st.s(8),
-                        top: tile.y + pad,
-                        right: tile.x + pad + icon + st.s(8) + (tile.w - 2 * pad - icon - st.s(8)),
-                        bottom: tile.y + pad + header - st.s(4),
-                    };
-                    DrawTextW(
-                        hdc,
-                        item.title.as_ptr(),
-                        -1,
-                        &mut tr,
-                        DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
-                    );
-                }
-                let no_thumb = st.thumbs.get(i).map(|t| t.is_none()).unwrap_or(true);
-                if no_thumb {
-                    if let Some(&p) = metrics.previews.get(i) {
-                        if let Some(snap) = &item.snapshot {
-                            // Minimized window: last captured frame instead of a blank tile.
-                            snapshots::draw_snapshot(hdc, p, snap);
-                        } else {
-                            rounded_fill(hdc, p, st.s(4).max(1), rgb(44, 44, 44));
-                            let big = st.s(48).max(1);
-                            if let Some(icon_ref) = &item.icon {
-                                DrawIconEx(
-                                    hdc,
-                                    p.x + (p.w - big) / 2,
-                                    p.y + (p.h - big) / 2,
-                                    icon_ref.hicon,
-                                    big,
-                                    big,
-                                    0,
-                                    0,
-                                    DI_NORMAL,
-                                );
-                            }
-                        }
-                    }
+            }
+        }
+        if hl_nonempty && dirty.iter().any(|d| rects_intersect(hl_rect, *d)) {
+            rounded_fill(canvas.dc, hl_rect, radius, rgb(52, 52, 52));
+            rounded_frame(canvas.dc, hl_rect, radius, rgb(235, 235, 235), pen_w);
+        }
+        if st.font != 0 {
+            SelectObject(canvas.dc, st.font);
+        }
+        SetBkMode(canvas.dc, TRANSPARENT);
+        SetTextColor(canvas.dc, rgb(255, 255, 255));
+        for &i in &hits {
+            if let Some(&tile) = metrics.tiles.get(i) {
+                draw_tile_content(canvas.dc, st, i, tile);
+            }
+        }
+        let px = std::slice::from_raw_parts_mut(canvas.bits, (cw as usize) * (ch as usize));
+        for d in &dirty {
+            for y in d.y..d.bottom() {
+                let row = (y * cw) as usize;
+                for x in d.x..d.right() {
+                    let p = &mut px[row + x as usize];
+                    *p = (*p & 0x00FF_FFFF) | (BG_ALPHA << 24);
                 }
             }
         }
     }
+    st.canvas = Some(canvas);
+}
+
+/// Redraws dirty tile regions and presents the surface in one update.
+fn refresh_tiles_locked(st: &mut UiState, regions: &[Rect]) {
+    redraw_regions_locked(st, regions);
+    let alpha = fade_byte(st);
+    present_locked(st, alpha);
 }
 
 fn hit_test(st: &UiState, x: i32, y: i32) -> i32 {
@@ -741,6 +884,25 @@ fn hit_test(st: &UiState, x: i32, y: i32) -> i32 {
     -1
 }
 
+/// Repaints just the tiles whose hover state changed.
+fn hover_changed_locked(st: &mut UiState, old: i32, new: i32) {
+    let mut regions: Vec<Rect> = Vec::new();
+    if let Some(metrics) = st.metrics.as_ref() {
+        for i in [old, new] {
+            if i >= 0 {
+                if let Some(&t) = metrics.tiles.get(i as usize) {
+                    regions.push(t);
+                }
+            }
+        }
+    }
+    if regions.is_empty() {
+        render_and_present_locked(st);
+    } else {
+        refresh_tiles_locked(st, &regions);
+    }
+}
+
 fn animate_tick() {
     let Ok(mut guard) = UI.lock() else {
         return;
@@ -749,8 +911,9 @@ fn animate_tick() {
         return;
     };
     let mut busy = false;
-    let mut dirty = false;
+    let mut regions: Vec<Rect> = Vec::new();
     if let Some(start) = st.hl_start {
+        let old = st.hl;
         let elapsed = start.elapsed().as_secs_f32() * 1000.0;
         let (rect, done) = layout::highlight_at(st.hl_from, st.hl_to, elapsed);
         st.hl = if st.hl_from.is_empty() {
@@ -758,21 +921,28 @@ fn animate_tick() {
         } else {
             rect
         };
+        if old != st.hl {
+            if let Some(r) = cover_rect(old) {
+                regions.push(r);
+            }
+            if let Some(r) = cover_rect(st.hl) {
+                regions.push(r);
+            }
+        }
         if done {
             st.hl_start = None;
         } else {
             busy = true;
         }
-        dirty = true;
+    }
+    if !regions.is_empty() {
+        redraw_regions_locked(st, &regions);
     }
     if st.fade != 0 {
         let elapsed = st.fade_start.elapsed().as_secs_f32() * 1000.0;
         let fade_in = st.fade > 0;
         let (alpha, done) = layout::fade_alpha(fade_in, elapsed);
         let byte = (alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
-        if dirty {
-            render_locked(st);
-        }
         present_locked(st, byte);
         if done {
             if !fade_in {
@@ -784,8 +954,7 @@ fn animate_tick() {
         } else {
             busy = true;
         }
-    } else if dirty {
-        render_locked(st);
+    } else if !regions.is_empty() {
         present_locked(st, 255);
     }
     if !busy {
@@ -829,8 +998,9 @@ unsafe extern "system" fn ui_wnd_proc(hwnd: HWND, msg: u32, wparam: usize, lpara
                 if let Some(st) = guard.as_mut() {
                     let h = hit_test(st, x, y);
                     if h != st.hover {
+                        let old = st.hover;
                         st.hover = h;
-                        render_and_present_locked(st);
+                        hover_changed_locked(st, old, h);
                     }
                 }
             }
@@ -840,8 +1010,9 @@ unsafe extern "system" fn ui_wnd_proc(hwnd: HWND, msg: u32, wparam: usize, lpara
             if let Ok(mut guard) = UI.lock() {
                 if let Some(st) = guard.as_mut() {
                     if st.hover != -1 {
+                        let old = st.hover;
                         st.hover = -1;
-                        render_and_present_locked(st);
+                        hover_changed_locked(st, old, -1);
                     }
                 }
             }
@@ -869,5 +1040,159 @@ unsafe extern "system" fn ui_wnd_proc(hwnd: HWND, msg: u32, wparam: usize, lpara
         WM_DPICHANGED => 0,
         WM_MOUSEACTIVATE => 3, // MA_NOACTIVATE
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+#[cfg(test)]
+mod bench_tests {
+    use super::*;
+    use std::time::Instant;
+
+    fn make_state(n: usize) -> UiState {
+        let hwnd = ensure_created().expect("window");
+        let monitor = crate::platform::monitor::cursor_monitor();
+        // Fixed synthetic 1920x1080 work area so every run measures the same
+        // panel: 12 tiles -> 1454x618 at 100% scale.
+        let sources: Vec<SourceSize> = vec![Some((1600, 900)); n];
+        let metrics = layout::compute_layout((0, 0, 1920, 1080), 1.0, &sources);
+        let scale = metrics.scale;
+        let items: Vec<WindowItem> = (0..n)
+            .map(|i| WindowItem {
+                hwnd: 0,
+                title: format!("窗口 {i} — 示例标题 Window Title")
+                    .encode_utf16()
+                    .collect::<Vec<u16>>()
+                    .into(),
+                icon: None,
+                snapshot: None,
+            })
+            .collect();
+        let font_height = -((12.0 * scale).round() as i32).max(1);
+        let face = wide("Segoe UI");
+        let font = unsafe {
+            CreateFontW(
+                font_height,
+                0,
+                0,
+                0,
+                400,
+                0,
+                0,
+                0,
+                1,
+                0,
+                0,
+                5,
+                0,
+                face.as_ptr(),
+            )
+        };
+        let canvas = Canvas::new(metrics.form_w, metrics.form_h);
+        let hl = RectF::from_rect(metrics.tiles[0]);
+        UiState {
+            hwnd,
+            visible: true,
+            items,
+            items_id: 1,
+            monitor,
+            selected: 0,
+            hover: -1,
+            scale,
+            font,
+            font_scale: scale,
+            thumbs: (0..n).map(|_| None).collect(),
+            sources,
+            metrics: Some(metrics),
+            hl,
+            hl_from: hl,
+            hl_to: hl,
+            hl_start: None,
+            anim_on: false,
+            fade: 0,
+            fade_start: Instant::now(),
+            canvas,
+            origin: POINT::default(),
+        }
+    }
+
+    #[test]
+    fn bench_ui_frames() {
+        let mut st = make_state(12);
+        let (w, h) = st.metrics.as_ref().map(|m| (m.form_w, m.form_h)).unwrap();
+        eprintln!("[bench] panel {w}x{h} px, 12 items, scale={}", st.scale);
+
+        // warmup
+        for _ in 0..3 {
+            render_locked(&mut st);
+            present_locked(&st, 255);
+        }
+        let iters = 30u32;
+        let t0 = Instant::now();
+        for _ in 0..iters {
+            render_locked(&mut st);
+            present_locked(&st, 255);
+        }
+        let full = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+        eprintln!("[bench] full_frame_ms = {full:.3}");
+
+        let tiles = st.metrics.as_ref().unwrap().tiles.clone();
+        let from = RectF::from_rect(tiles[0]);
+        let to = RectF::from_rect(tiles[5]);
+        let frames = 15;
+        let lerp = |f: f32| {
+            RectF::new(
+                from.x + (to.x - from.x) * f,
+                from.y + (to.y - from.y) * f,
+                from.w + (to.w - from.w) * f,
+                from.h + (to.h - from.h) * f,
+            )
+        };
+
+        // Highlight slide, full recomposite per tick (previous implementation).
+        st.hl = from;
+        let t_full = Instant::now();
+        for i in 0..frames {
+            st.hl = lerp(i as f32 / (frames - 1) as f32);
+            render_locked(&mut st);
+            present_locked(&st, 255);
+        }
+        let anim_full = t_full.elapsed().as_secs_f64() * 1000.0 / frames as f64;
+        eprintln!(
+            "[bench] anim_full_frame_ms = {anim_full:.3} (15 frames total {:.2} ms)",
+            anim_full * frames as f64
+        );
+
+        // Highlight slide, dirty tile regions per tick (optimized path).
+        st.hl = from;
+        let t_dirty = Instant::now();
+        for i in 0..frames {
+            let old = st.hl;
+            st.hl = lerp(i as f32 / (frames - 1) as f32);
+            let mut regions = Vec::new();
+            if let Some(r) = cover_rect(old) {
+                regions.push(r);
+            }
+            if let Some(r) = cover_rect(st.hl) {
+                regions.push(r);
+            }
+            redraw_regions_locked(&mut st, &regions);
+            present_locked(&st, 255);
+        }
+        let anim_dirty = t_dirty.elapsed().as_secs_f64() * 1000.0 / frames as f64;
+        eprintln!(
+            "[bench] anim_dirty_frame_ms = {anim_dirty:.3} (15 frames total {:.2} ms)",
+            anim_dirty * frames as f64
+        );
+
+        // fade present-only frames
+        let t2 = Instant::now();
+        for i in 0..15u32 {
+            present_locked(&st, (i * 17) as u8);
+        }
+        let fade = t2.elapsed().as_secs_f64() * 1000.0 / 15.0;
+        eprintln!("[bench] fade_present_ms = {fade:.3}");
+        if st.font != 0 {
+            unsafe { DeleteObject(st.font) };
+        }
     }
 }

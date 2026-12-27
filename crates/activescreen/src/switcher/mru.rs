@@ -15,8 +15,6 @@ struct TrackerData {
 
 static TRACKER: Mutex<Option<TrackerData>> = Mutex::new(None);
 static HOOK: AtomicIsize = AtomicIsize::new(0);
-static MIN_HOOK: AtomicIsize = AtomicIsize::new(0);
-const EVENT_SYSTEM_MINIMIZESTART: u32 = 0x0016;
 
 unsafe extern "system" fn on_foreground(
     _hook: isize,
@@ -82,30 +80,16 @@ impl WindowTracker {
                 )
             };
             HOOK.store(h, Ordering::SeqCst);
-            // Snapshot windows right as they minimize, so the switcher can show
-            // a preview instead of only the app icon.
-            let mh = unsafe {
-                SetWinEventHook(
-                    EVENT_SYSTEM_MINIMIZESTART,
-                    EVENT_SYSTEM_MINIMIZESTART,
-                    0,
-                    snapshots::minimize_event,
-                    0,
-                    0,
-                    WINEVENT_OUTOFCONTEXT,
-                )
-            };
-            MIN_HOOK.store(mh, Ordering::SeqCst);
+            // Snapshot windows right as they minimize (on its own hook thread),
+            // so the switcher can show a preview instead of only the app icon.
+            snapshots::start_capture();
         } else if !on && hook != 0 {
-            // SAFETY: hook handles created by us.
+            // SAFETY: hook handle created by us.
             unsafe {
                 UnhookWinEvent(hook);
-                let mh = MIN_HOOK.swap(0, Ordering::SeqCst);
-                if mh != 0 {
-                    UnhookWinEvent(mh);
-                }
             }
             HOOK.store(0, Ordering::SeqCst);
+            snapshots::stop_capture();
             snapshots::clear();
         }
     }

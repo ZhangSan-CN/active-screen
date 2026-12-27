@@ -445,6 +445,18 @@ fn on_up(k: &KBDLLHOOKSTRUCT) -> HookOutcome {
     HookOutcome::pass()
 }
 
+/// Short-lived cache of the foreground process classification: the hook
+/// thread calls this on Win releases, and opening a process + querying its
+/// image name on every press is avoidable work in the hook callback.
+struct StartHostCache {
+    pid: u32,
+    is_host: bool,
+    at_ms: u32,
+}
+
+static START_HOST_CACHE: Mutex<Option<StartHostCache>> = Mutex::new(None);
+const START_HOST_CACHE_TTL_MS: u32 = 1000;
+
 /// True while Start (or the search pane) is open and in front.
 fn start_or_search_open() -> bool {
     let fg = window::foreground_window();
@@ -452,15 +464,31 @@ fn start_or_search_open() -> bool {
         return false;
     }
     let pid = window::window_pid(fg);
+    let now = tick_ms();
+    if let Ok(guard) = START_HOST_CACHE.lock() {
+        if let Some(c) = guard.as_ref() {
+            if c.pid == pid && now.wrapping_sub(c.at_ms) <= START_HOST_CACHE_TTL_MS {
+                return c.is_host;
+            }
+        }
+    }
     let path = process::process_path(pid).unwrap_or_default();
     let name = process::image_file_name_lower(&path);
-    matches!(
+    let is_host = matches!(
         name.as_str(),
         "startmenuexperiencehost.exe"
             | "searchhost.exe"
             | "searchapp.exe"
             | "shellexperiencehost.exe"
-    )
+    );
+    if let Ok(mut guard) = START_HOST_CACHE.lock() {
+        *guard = Some(StartHostCache {
+            pid,
+            is_host,
+            at_ms: now,
+        });
+    }
+    is_host
 }
 
 /// Windows blocks injected input into elevated apps, so step aside for them.

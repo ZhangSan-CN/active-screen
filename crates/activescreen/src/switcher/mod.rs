@@ -272,7 +272,7 @@ impl Switcher {
             };
             result.push(WindowItem {
                 hwnd: h,
-                title: window::get_title(h),
+                title: window::get_title(h).into(),
                 icon,
                 snapshot,
             });
