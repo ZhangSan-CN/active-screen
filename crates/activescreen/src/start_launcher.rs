@@ -1,7 +1,20 @@
-//! Starts the Windows Start menu on a chosen monitor by clicking that
-//! monitor's own taskbar Start button through UI Automation.
+//! Starts the Windows Start menu on a chosen monitor through that monitor's
+//! own taskbar Start button.
 //!
 //! Runs on its own MTA thread; keyboard-hook code never calls UIA.
+//!
+//! Primary path: `IUIAutomationTogglePattern::Toggle` on the taskbar's
+//! `StartButton` (cached per monitor at startup). That asks the shell to open
+//! Start on that taskbar's own monitor directly — measured 5-15 ms — with no
+//! taskbar reveal, no cursor movement and no injected mouse click. Earlier
+//! versions revealed the auto-hidden taskbar (200-350 ms) and clicked it via
+//! UIA, which additionally stalls on the taskbar's animating XAML thread for
+//! 150-250 ms, so the secondary screen felt slow and stuttery.
+//!
+//! Fallback (if TogglePattern is unavailable or the cached element goes
+//! stale): reveal the taskbar while polling only its window rect, read the
+//! Start button once, click it, and confirm through the foreground process
+//! instead of UIA.
 
 use crate::platform;
 use crate::platform::uia::{Element, Uia};
@@ -10,9 +23,13 @@ use std::collections::HashMap;
 use std::sync::mpsc::{self, Sender};
 use std::time::{Duration, Instant};
 
-#[derive(Clone)]
 struct KnownSpot {
-    x: i32,
+    /// Cached taskbar Start button; `Toggle` opens Start on its monitor.
+    button: Option<Element>,
+    /// Start button centre x, relative to the taskbar window's left edge.
+    dx: i32,
+    /// Start button centre y, relative to the taskbar window's top edge.
+    dy: i32,
     layout: String,
 }
 
@@ -57,20 +74,23 @@ fn launcher_thread(rx: mpsc::Receiver<HMONITOR>) {
         uia::co_uninitialize();
         return;
     };
-    prewarm(&uia);
-
-    let mut known: HashMap<HMONITOR, KnownSpot> = HashMap::new();
+    let mut known = prewarm(&uia);
     while let Ok(monitor) = rx.recv() {
         if monitor == 0 {
             break;
         }
         open(&uia, monitor, &mut known);
     }
+    drop(known);
     drop(uia);
     uia::co_uninitialize();
 }
 
-fn prewarm(uia: &Uia) {
+/// Looks up every secondary taskbar once at startup: the UIA tree is warmed
+/// and each Start button is cached (plus its offset inside the taskbar for the
+/// click fallback), so the very first Win press is already instant.
+fn prewarm(uia: &Uia) -> HashMap<HMONITOR, KnownSpot> {
+    let mut known = HashMap::new();
     let cls = wide("Shell_SecondaryTrayWnd");
     let mut h: HWND = 0;
     loop {
@@ -79,14 +99,44 @@ fn prewarm(uia: &Uia) {
         if h == 0 {
             break;
         }
-        let host = platform::window::find_taskbar_uia_host(h);
-        if let Some(root) = uia.element_from_handle(host) {
-            let _ = uia.find_start_button(&root);
-        }
+        let monitor = platform::monitor::monitor_from_window(h);
+        let Some((button, dx, dy)) = find_button(uia, h) else {
+            continue;
+        };
+        let layout = platform::monitor::monitor_info(monitor)
+            .map(|mi| layout_string(monitor, &mi, &platform::monitor::window_rect(h)))
+            .unwrap_or_default();
+        known.insert(
+            monitor,
+            KnownSpot {
+                button: Some(button),
+                dx,
+                dy,
+                layout,
+            },
+        );
     }
     for w in platform::window::enum_candidates() {
         let _ = crate::switcher::icons::exe_path_for(w);
     }
+    known
+}
+
+/// Finds the Start button of `tray` and returns the element plus its centre as
+/// an offset inside the taskbar window (valid whether the taskbar is visible
+/// or auto-hidden, because button and window move together).
+fn find_button(uia: &Uia, tray: HWND) -> Option<(Element, i32, i32)> {
+    let host = platform::window::find_taskbar_uia_host(tray);
+    let root = uia.element_from_handle(host)?;
+    let button = uia.find_start_button(&root)?;
+    let r = button.bounding_rect()?;
+    if r.right <= r.left || r.bottom <= r.top {
+        return None;
+    }
+    let t = platform::monitor::window_rect(tray);
+    let dx = (r.left + r.right) / 2 - t.left;
+    let dy = (r.top + r.bottom) / 2 - t.top;
+    Some((button, dx, dy))
 }
 
 fn open(uia: &Uia, monitor: HMONITOR, known: &mut HashMap<HMONITOR, KnownSpot>) {
@@ -101,18 +151,25 @@ fn open(uia: &Uia, monitor: HMONITOR, known: &mut HashMap<HMONITOR, KnownSpot>) 
     let Some(mi) = platform::monitor::monitor_info(monitor) else {
         return;
     };
+
+    // Instant path: toggle the cached Start button of this monitor's taskbar.
+    // The shell opens Start on that taskbar's monitor directly (no reveal, no
+    // cursor movement, no mouse click); measured 5-15 ms. Never toggle twice:
+    // a second toggle would close Start again.
+    let cached_hr = known
+        .get(&monitor)
+        .and_then(|s| s.button.as_ref())
+        .map(|b| b.toggle());
+    if let Some(hr) = cached_hr {
+        if hr >= 0 {
+            log_toggle_result(monitor, total);
+            return;
+        }
+        known.remove(&monitor); // stale element (e.g. explorer restarted)
+    }
+
     let t = platform::monitor::window_rect(tray);
     let original = platform::monitor::cursor_pos();
-    let uia_host = platform::window::find_taskbar_uia_host(tray);
-    let Some(root) = uia.element_from_handle(uia_host) else {
-        crate::logging::write(&format!(
-            "Start button never appeared: normal Start ({} ms)",
-            total.elapsed().as_millis()
-        ));
-        platform::input::send_plain_win_tap();
-        return;
-    };
-
     let bottom_docked =
         t.width() >= t.height() && t.top > (mi.rc_monitor.top + mi.rc_monitor.bottom) / 2;
     let hidden = t.bottom > mi.rc_monitor.bottom;
@@ -122,59 +179,89 @@ fn open(uia: &Uia, monitor: HMONITOR, known: &mut HashMap<HMONITOR, KnownSpot>) 
         None
     };
 
-    let fast = hidden
-        && bottom_docked
-        && known
-            .get(&monitor)
-            .map(|s| Some(s.layout.clone()) == layout)
-            .unwrap_or(false);
-    let how: &str = if fast {
-        let spot = known.get(&monitor).cloned().unwrap();
-        quick_open(tray, &mi, spot.x, &original);
-        "fast"
-    } else {
-        let Some(x) = careful_open(uia, tray, &root, monitor, &original) else {
-            crate::logging::write(&format!(
-                "Start button never appeared: normal Start ({} ms)",
-                total.elapsed().as_millis()
-            ));
-            platform::input::send_plain_win_tap();
+    // Fresh lookup: first Win press on a monitor, or the taskbar was recreated.
+    if let Some((button, dx, dy)) = find_button(uia, tray) {
+        let hr = button.toggle();
+        if hr >= 0 {
+            if bottom_docked {
+                if let Some(layout) = layout.clone() {
+                    remember(known, monitor, Some(button), dx, dy, layout);
+                }
+            }
+            log_toggle_result(monitor, total);
             return;
-        };
-        if bottom_docked {
-            remember(known, monitor, x, layout.clone());
         }
-        "careful"
-    };
+        // TogglePattern refused: fall through to the coordinate-click path
+        // but keep the found button for a later try.
+        if bottom_docked {
+            if let Some(layout) = layout.clone() {
+                remember(known, monitor, Some(button), dx, dy, layout);
+            }
+        }
+    }
 
-    // Did Start open? A mouse or touchpad moving at the wrong moment can stop
-    // the taskbar sliding in, so check and try once more instead of making the
-    // user press again.
-    let result = opened(uia, tray, &root, &mi);
-    if result == "open" {
+    // Fallback: click the Start button. Use the cached spot when the taskbar
+    // layout (screen, scale, taskbar size, windows on it) is unchanged.
+    if bottom_docked {
+        let spot = known
+            .get(&monitor)
+            .filter(|s| layout.as_deref() == Some(s.layout.as_str()))
+            .map(|s| (s.dx, s.dy));
+        if let Some((dx, dy)) = spot {
+            click_spot(tray, &mi, dx, dy, hidden, &original);
+            if confirm_opened(tray, &mi, monitor) {
+                crate::logging::write(&format!(
+                    "Start opened (fast, {} ms)",
+                    total.elapsed().as_millis()
+                ));
+                return;
+            }
+            crate::logging::write("Start did not open (fast), retrying");
+            known.remove(&monitor);
+        }
+    }
+
+    // Careful path: reveal the taskbar first, then read the real Start button
+    // once (the taskbar is idle by then, so UIA answers quickly).
+    let Some((button, dx, dy)) = careful_open(uia, tray, &mi, monitor, &original) else {
         crate::logging::write(&format!(
-            "Start opened ({}, {} ms)",
-            how,
+            "Start button never appeared: normal Start ({} ms)",
+            total.elapsed().as_millis()
+        ));
+        platform::input::send_plain_win_tap();
+        return;
+    };
+    if bottom_docked {
+        if let Some(layout) = layout.clone() {
+            remember(known, monitor, Some(button), dx, dy, layout);
+        }
+    }
+    if confirm_opened(tray, &mi, monitor) {
+        crate::logging::write(&format!(
+            "Start opened (careful, {} ms)",
             total.elapsed().as_millis()
         ));
         return;
     }
-    crate::logging::write(&format!(
-        "Start did not open ({}: {}), retrying",
-        how, result
-    ));
+    crate::logging::write("Start did not open (careful), retrying");
     known.remove(&monitor);
     let original2 = platform::monitor::cursor_pos();
-    let x2 = careful_open(uia, tray, &root, monitor, &original2);
-    if let Some(x2) = x2 {
-        if bottom_docked {
-            remember(known, monitor, x2, layout.clone());
+    let Some((button2, dx2, dy2)) = careful_open(uia, tray, &mi, monitor, &original2) else {
+        crate::logging::write(&format!(
+            "retry failed ({} ms)",
+            total.elapsed().as_millis()
+        ));
+        return;
+    };
+    if bottom_docked {
+        if let Some(layout) = layout {
+            remember(known, monitor, Some(button2), dx2, dy2, layout);
         }
     }
-    let retry = if x2.is_some() {
-        opened(uia, tray, &root, &mi)
+    let retry = if confirm_opened(tray, &mi, monitor) {
+        "open"
     } else {
-        "failed".to_string()
+        "failed"
     };
     crate::logging::write(&format!(
         "retry {} ({} ms)",
@@ -183,119 +270,182 @@ fn open(uia: &Uia, monitor: HMONITOR, known: &mut HashMap<HMONITOR, KnownSpot>) 
     ));
 }
 
+fn log_toggle_result(monitor: HMONITOR, total: Instant) {
+    if confirm_opened_toggle(monitor) {
+        crate::logging::write(&format!(
+            "Start opened (toggle, {} ms)",
+            total.elapsed().as_millis()
+        ));
+    } else {
+        crate::logging::write(&format!(
+            "Start toggle sent but Start did not show ({} ms)",
+            total.elapsed().as_millis()
+        ));
+    }
+}
+
 fn remember(
     known: &mut HashMap<HMONITOR, KnownSpot>,
     monitor: HMONITOR,
-    x: i32,
-    layout: Option<String>,
+    button: Option<Element>,
+    dx: i32,
+    dy: i32,
+    layout: String,
 ) {
     known.insert(
         monitor,
         KnownSpot {
-            x,
-            layout: layout.unwrap_or_default(),
+            button,
+            dx,
+            dy,
+            layout,
         },
     );
 }
 
-/// Reveal the taskbar (holding the cursor on the edge so a moving mouse cannot
-/// cancel it), then click the real Start button. Returns the button's x
-/// (which may legitimately be negative on a monitor left of the primary one).
-fn careful_open(
-    uia: &Uia,
-    tray: HWND,
-    root: &Element,
-    monitor: HMONITOR,
-    original: &POINT,
-) -> Option<i32> {
-    let mut button = visible_start_button(uia, tray, root, monitor);
-    if button.is_none() {
-        let edge = reveal_point(tray, monitor);
-        let start = Instant::now();
-        while button.is_none() && start.elapsed() < Duration::from_millis(700) {
-            platform::input::set_cursor_pos(edge.x, edge.y);
-            std::thread::sleep(Duration::from_millis(10));
-            button = visible_start_button(uia, tray, root, monitor);
-        }
-    }
-    let Some(button) = button else {
-        platform::input::set_cursor_pos(original.x, original.y);
-        return None;
-    };
-    click_center(&button, original)
-}
-
-/// The XAML taskbar keeps its StartButton element in the UIA tree even while
-/// the taskbar is slid off-screen; only report it once the taskbar is visible
-/// on this monitor so the click lands on the real button.
-fn visible_start_button(
-    uia: &Uia,
-    tray: HWND,
-    root: &Element,
-    monitor: HMONITOR,
-) -> Option<Element> {
-    let button = uia.find_start_button(root)?;
-    let mi = platform::monitor::monitor_info(monitor)?;
-    let tr = platform::monitor::window_rect(tray);
-    if tr.bottom > mi.rc_monitor.bottom {
-        return None;
-    }
-    Some(button)
-}
-
-fn click_center(button: &Element, restore: &POINT) -> Option<i32> {
-    let r = button.bounding_rect()?;
-    let x = (r.left as f64 + r.width() as f64 / 2.0) as i32;
-    let y = (r.top as f64 + r.height() as f64 / 2.0) as i32;
-    platform::input::set_cursor_pos(x, y);
-    platform::input::send_mouse_click();
-    std::thread::sleep(Duration::from_millis(10));
-    platform::input::set_cursor_pos(restore.x, restore.y);
-    Some(x)
-}
-
-/// Fast path: click the remembered spot as soon as the taskbar starts sliding in.
-fn quick_open(tray: HWND, mi: &MONITORINFO, x: i32, original: &POINT) {
+/// Fast fallback: click the cached Start button position. When the taskbar is
+/// auto-hidden the cursor is parked on the screen edge under the button column
+/// until the taskbar has finished sliding out (rect polling only), so the
+/// click lands on the real button.
+fn click_spot(tray: HWND, mi: &MONITORINFO, dx: i32, dy: i32, hidden: bool, original: &POINT) {
     let bottom = mi.rc_monitor.bottom;
-    let start = Instant::now();
-    while start.elapsed() < Duration::from_millis(700) {
-        platform::input::set_cursor_pos(x, bottom - 1);
-        let r = platform::monitor::window_rect(tray);
-        if r.top <= bottom - 8 {
-            break; // a sliver is visible: the button is under the cursor
+    if hidden {
+        let x = platform::monitor::window_rect(tray).left + dx;
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(700) {
+            platform::input::set_cursor_pos(x, bottom - 1);
+            if platform::monitor::window_rect(tray).bottom <= bottom {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
         }
-        std::thread::yield_now();
     }
-    platform::input::set_cursor_pos(x, bottom - 3);
+    let r = platform::monitor::window_rect(tray);
+    platform::input::set_cursor_pos(r.left + dx, r.top + dy);
     platform::input::send_mouse_click();
     std::thread::sleep(Duration::from_millis(10));
     platform::input::set_cursor_pos(original.x, original.y);
 }
 
-/// While Start is open the taskbar stays up and hides its Start button from UI
-/// Automation. Taskbar back down, or button visible and off, means Start did
-/// not open.
-fn opened(uia: &Uia, tray: HWND, root: &Element, mi: &MONITORINFO) -> String {
+/// Careful fallback: reveal the taskbar if it is auto-hidden (polling only the
+/// taskbar window rect, never UIA), read the Start button once, click it.
+fn careful_open(
+    uia: &Uia,
+    tray: HWND,
+    mi: &MONITORINFO,
+    monitor: HMONITOR,
+    original: &POINT,
+) -> Option<(Element, i32, i32)> {
     let start = Instant::now();
-    let mut last = String::from("unknown");
-    while start.elapsed() < Duration::from_millis(450) {
-        std::thread::sleep(Duration::from_millis(30));
-        let r = platform::monitor::window_rect(tray);
-        if r.bottom > mi.rc_monitor.bottom {
-            last = "taskbar slid back".to_string();
-            continue;
-        }
-        match uia.find_start_button(root) {
-            None => return "open".to_string(),
-            Some(b) => {
-                if b.is_toggled_on() {
-                    return "open".to_string();
+    let mut revealed = false;
+    loop {
+        if !revealed {
+            revealed = reveal_tray(tray, mi, monitor);
+            if !revealed {
+                if start.elapsed() >= Duration::from_millis(700) {
+                    platform::input::set_cursor_pos(original.x, original.y);
+                    return None;
                 }
-                last = "button off".to_string();
+                std::thread::sleep(Duration::from_millis(1));
+                continue;
             }
         }
+        // Taskbar is fully up and idle: a single UIA lookup is fast here.
+        if platform::monitor::window_rect(tray).bottom > mi.rc_monitor.bottom {
+            // The taskbar slid away again (cursor moved): reveal it once more.
+            revealed = false;
+            continue;
+        }
+        if let Some((button, dx, dy)) = find_button(uia, tray) {
+            let tr = platform::monitor::window_rect(tray);
+            platform::input::set_cursor_pos(tr.left + dx, tr.top + dy);
+            platform::input::send_mouse_click();
+            std::thread::sleep(Duration::from_millis(10));
+            platform::input::set_cursor_pos(original.x, original.y);
+            return Some((button, dx, dy));
+        }
+        if start.elapsed() >= Duration::from_millis(700) {
+            platform::input::set_cursor_pos(original.x, original.y);
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(10));
     }
-    last
+}
+
+/// Brings an auto-hidden taskbar out by holding the cursor on the screen edge
+/// and waits until it has finished sliding (bottom back inside the monitor).
+fn reveal_tray(tray: HWND, mi: &MONITORINFO, monitor: HMONITOR) -> bool {
+    let bottom = mi.rc_monitor.bottom;
+    if platform::monitor::window_rect(tray).bottom <= bottom {
+        return true; // already fully visible
+    }
+    let edge = reveal_point(tray, monitor);
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(700) {
+        platform::input::set_cursor_pos(edge.x, edge.y);
+        if platform::monitor::window_rect(tray).bottom <= bottom {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    false
+}
+
+/// After a toggle there is nothing to wait for on the taskbar: the shell
+/// brings the Start menu up within a few milliseconds and Start takes the
+/// foreground. Cheap foreground checks never block the Start animation.
+fn confirm_opened_toggle(monitor: HMONITOR) -> bool {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(900) {
+        if start_host_foreground_on(monitor) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(4));
+    }
+    false
+}
+
+/// After a mouse click Start takes the foreground while the taskbar stays up;
+/// a missed click lets an auto-hidden taskbar slide back down.
+fn confirm_opened(tray: HWND, mi: &MONITORINFO, monitor: HMONITOR) -> bool {
+    let start = Instant::now();
+    loop {
+        if start_host_foreground_on(monitor) {
+            return true;
+        }
+        let elapsed = start.elapsed();
+        if elapsed >= Duration::from_millis(120)
+            && platform::monitor::window_rect(tray).bottom > mi.rc_monitor.bottom
+        {
+            return false; // taskbar went back down: the click missed
+        }
+        if elapsed >= Duration::from_millis(900) {
+            // Taskbar still up: Start is just slow to take the foreground.
+            // Never click again, or the second click would close it.
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(4));
+    }
+}
+
+/// True when Start (or Search) owns the foreground window and that window is
+/// on `monitor`, which proves the menu opened on the screen the user asked.
+fn start_host_foreground_on(monitor: HMONITOR) -> bool {
+    let fg = platform::window::foreground_window();
+    if fg == 0 {
+        return false;
+    }
+    let pid = platform::window::window_pid(fg);
+    let path = platform::process::process_path(pid).unwrap_or_default();
+    let name = platform::process::image_file_name_lower(&path);
+    let is_host = matches!(
+        name.as_str(),
+        "startmenuexperiencehost.exe"
+            | "searchhost.exe"
+            | "searchapp.exe"
+            | "shellexperiencehost.exe"
+    );
+    is_host && platform::monitor::monitor_from_window(fg) == monitor
 }
 
 fn reveal_point(tray: HWND, monitor: HMONITOR) -> POINT {

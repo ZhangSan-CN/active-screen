@@ -1,5 +1,7 @@
 //! Minimal UI Automation COM client (raw vtable calls) used by the Start
-//! launcher: find the taskbar `StartButton` and read its toggle state.
+//! launcher: find the taskbar `StartButton` and toggle it through
+//! `IUIAutomationTogglePattern`, which opens the Start menu on that taskbar's
+//! own monitor without revealing the taskbar or moving the cursor.
 
 use super::*;
 
@@ -27,8 +29,9 @@ const IUIAUTOMATION_CREATE_PROPERTY_CONDITION: usize = 23;
 const ELEMENT_FIND_FIRST: usize = 5;
 const ELEMENT_GET_CURRENT_PATTERN: usize = 16;
 const ELEMENT_GET_CURRENT_BOUNDING_RECTANGLE: usize = 43;
-// IUIAutomationTogglePattern vtable index.
-const TOGGLE_GET_CURRENT_TOGGLE_STATE: usize = 4;
+// IUIAutomationTogglePattern vtable index (UIAutomationClient.h: Toggle is the
+// first method after IUnknown; get_CurrentToggleState is the second).
+const TOGGLE_PATTERN_TOGGLE: usize = 3;
 const IUNKNOWN_RELEASE: usize = 2;
 
 unsafe fn vtbl_entry(this: *mut c_void, index: usize) -> *const c_void {
@@ -205,8 +208,11 @@ impl Element {
         if hr >= 0 { Some(r) } else { None }
     }
 
-    /// `TogglePattern.Current.ToggleState == ToggleState.On`.
-    pub fn is_toggled_on(&self) -> bool {
+    /// Toggles the element (the taskbar's Start button) through
+    /// `IUIAutomationTogglePattern::Toggle`. Returns the HRESULT: `S_OK` means
+    /// the shell accepted the toggle, negative means the pattern is missing or
+    /// the cached element went stale (e.g. explorer restarted).
+    pub fn toggle(&self) -> i32 {
         type GetPatternFn = unsafe extern "system" fn(*mut c_void, i32, *mut *mut c_void) -> i32;
         // SAFETY: vtable index 16 is GetCurrentPattern.
         let f: GetPatternFn =
@@ -215,20 +221,18 @@ impl Element {
         // SAFETY: valid out pointer; pattern id is TogglePattern.
         let hr = unsafe { f(self.0, UIA_TOGGLE_PATTERN_ID, &mut pattern) };
         if hr < 0 || pattern.is_null() {
-            return false;
+            return if hr < 0 { hr } else { -1 };
         }
-        type ToggleStateFn = unsafe extern "system" fn(*mut c_void, *mut i32) -> i32;
-        // SAFETY: vtable index 4 is get_CurrentToggleState.
-        let g: ToggleStateFn =
-            unsafe { std::mem::transmute(vtbl_entry(pattern, TOGGLE_GET_CURRENT_TOGGLE_STATE)) };
-        let mut state = 0i32;
-        // SAFETY: valid out pointer.
-        let hr2 = unsafe { g(pattern, &mut state) };
+        type ToggleFn = unsafe extern "system" fn(*mut c_void) -> i32;
+        // SAFETY: vtable index 3 is Toggle.
+        let g: ToggleFn =
+            unsafe { std::mem::transmute(vtbl_entry(pattern, TOGGLE_PATTERN_TOGGLE)) };
+        let hr2 = unsafe { g(pattern) };
         // SAFETY: release our pattern reference.
         unsafe {
             com_release(pattern);
         }
-        hr2 >= 0 && state == 1 // ToggleState_On
+        hr2
     }
 }
 
