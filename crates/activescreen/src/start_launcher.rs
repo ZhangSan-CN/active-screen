@@ -133,15 +133,14 @@ fn open(uia: &Uia, monitor: HMONITOR, known: &mut HashMap<HMONITOR, KnownSpot>) 
         quick_open(tray, &mi, spot.x, &original);
         "fast"
     } else {
-        let x = careful_open(uia, tray, &root, monitor, &original);
-        if x < 0 {
+        let Some(x) = careful_open(uia, tray, &root, monitor, &original) else {
             crate::logging::write(&format!(
                 "Start button never appeared: normal Start ({} ms)",
                 total.elapsed().as_millis()
             ));
             platform::input::send_plain_win_tap();
             return;
-        }
+        };
         if bottom_docked {
             remember(known, monitor, x, layout.clone());
         }
@@ -167,10 +166,12 @@ fn open(uia: &Uia, monitor: HMONITOR, known: &mut HashMap<HMONITOR, KnownSpot>) 
     known.remove(&monitor);
     let original2 = platform::monitor::cursor_pos();
     let x2 = careful_open(uia, tray, &root, monitor, &original2);
-    if x2 >= 0 && bottom_docked {
-        remember(known, monitor, x2, layout.clone());
+    if let Some(x2) = x2 {
+        if bottom_docked {
+            remember(known, monitor, x2, layout.clone());
+        }
     }
-    let retry = if x2 >= 0 {
+    let retry = if x2.is_some() {
         opened(uia, tray, &root, &mi)
     } else {
         "failed".to_string()
@@ -198,8 +199,15 @@ fn remember(
 }
 
 /// Reveal the taskbar (holding the cursor on the edge so a moving mouse cannot
-/// cancel it), then click the real Start button. Returns the button's x, or -1.
-fn careful_open(uia: &Uia, tray: HWND, root: &Element, monitor: HMONITOR, original: &POINT) -> i32 {
+/// cancel it), then click the real Start button. Returns the button's x
+/// (which may legitimately be negative on a monitor left of the primary one).
+fn careful_open(
+    uia: &Uia,
+    tray: HWND,
+    root: &Element,
+    monitor: HMONITOR,
+    original: &POINT,
+) -> Option<i32> {
     let mut button = visible_start_button(uia, tray, root, monitor);
     if button.is_none() {
         let edge = reveal_point(tray, monitor);
@@ -212,7 +220,7 @@ fn careful_open(uia: &Uia, tray: HWND, root: &Element, monitor: HMONITOR, origin
     }
     let Some(button) = button else {
         platform::input::set_cursor_pos(original.x, original.y);
-        return -1;
+        return None;
     };
     click_center(&button, original)
 }
@@ -235,17 +243,15 @@ fn visible_start_button(
     Some(button)
 }
 
-fn click_center(button: &Element, restore: &POINT) -> i32 {
-    let Some(r) = button.bounding_rect() else {
-        return -1;
-    };
+fn click_center(button: &Element, restore: &POINT) -> Option<i32> {
+    let r = button.bounding_rect()?;
     let x = (r.left as f64 + r.width() as f64 / 2.0) as i32;
     let y = (r.top as f64 + r.height() as f64 / 2.0) as i32;
     platform::input::set_cursor_pos(x, y);
     platform::input::send_mouse_click();
     std::thread::sleep(Duration::from_millis(10));
     platform::input::set_cursor_pos(restore.x, restore.y);
-    x
+    Some(x)
 }
 
 /// Fast path: click the remembered spot as soon as the taskbar starts sliding in.
