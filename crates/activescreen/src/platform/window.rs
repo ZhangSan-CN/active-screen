@@ -176,3 +176,23 @@ pub fn enum_candidates() -> Vec<HWND> {
     }
     BUF.with(|b| b.borrow().clone())
 }
+
+/// Windows 11 taskbar XAML content host inside Shell_TrayWnd /
+/// Shell_SecondaryTrayWnd. The Start button's UI Automation tree lives under
+/// this child window, not directly under the taskbar window itself.
+pub fn find_taskbar_uia_host(tray: HWND) -> HWND {
+    if tray == 0 {
+        return 0;
+    }
+    let child = find_window_ex(
+        tray,
+        0,
+        "Windows.UI.Composition.DesktopWindowContentBridge",
+        None,
+    );
+    if child == 0 {
+        tray // older / classic taskbar: search the taskbar itself
+    } else {
+        child
+    }
+}

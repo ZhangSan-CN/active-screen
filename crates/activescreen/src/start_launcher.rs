@@ -79,7 +79,8 @@ fn prewarm(uia: &Uia) {
         if h == 0 {
             break;
         }
-        if let Some(root) = uia.element_from_handle(h) {
+        let host = platform::window::find_taskbar_uia_host(h);
+        if let Some(root) = uia.element_from_handle(host) {
             let _ = uia.find_start_button(&root);
         }
     }
@@ -102,7 +103,8 @@ fn open(uia: &Uia, monitor: HMONITOR, known: &mut HashMap<HMONITOR, KnownSpot>) 
     };
     let t = platform::monitor::window_rect(tray);
     let original = platform::monitor::cursor_pos();
-    let Some(root) = uia.element_from_handle(tray) else {
+    let uia_host = platform::window::find_taskbar_uia_host(tray);
+    let Some(root) = uia.element_from_handle(uia_host) else {
         crate::logging::write(&format!(
             "Start button never appeared: normal Start ({} ms)",
             total.elapsed().as_millis()
@@ -198,14 +200,14 @@ fn remember(
 /// Reveal the taskbar (holding the cursor on the edge so a moving mouse cannot
 /// cancel it), then click the real Start button. Returns the button's x, or -1.
 fn careful_open(uia: &Uia, tray: HWND, root: &Element, monitor: HMONITOR, original: &POINT) -> i32 {
-    let mut button = uia.find_start_button(root);
+    let mut button = visible_start_button(uia, tray, root, monitor);
     if button.is_none() {
         let edge = reveal_point(tray, monitor);
         let start = Instant::now();
         while button.is_none() && start.elapsed() < Duration::from_millis(700) {
             platform::input::set_cursor_pos(edge.x, edge.y);
             std::thread::sleep(Duration::from_millis(10));
-            button = uia.find_start_button(root);
+            button = visible_start_button(uia, tray, root, monitor);
         }
     }
     let Some(button) = button else {
@@ -213,6 +215,24 @@ fn careful_open(uia: &Uia, tray: HWND, root: &Element, monitor: HMONITOR, origin
         return -1;
     };
     click_center(&button, original)
+}
+
+/// The XAML taskbar keeps its StartButton element in the UIA tree even while
+/// the taskbar is slid off-screen; only report it once the taskbar is visible
+/// on this monitor so the click lands on the real button.
+fn visible_start_button(
+    uia: &Uia,
+    tray: HWND,
+    root: &Element,
+    monitor: HMONITOR,
+) -> Option<Element> {
+    let button = uia.find_start_button(root)?;
+    let mi = platform::monitor::monitor_info(monitor)?;
+    let tr = platform::monitor::window_rect(tray);
+    if tr.bottom > mi.rc_monitor.bottom {
+        return None;
+    }
+    Some(button)
 }
 
 fn click_center(button: &Element, restore: &POINT) -> i32 {
