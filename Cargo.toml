@@ -1,0 +1,21 @@
+[workspace]
+resolver = "2"
+members = ["crates/activescreen-core", "crates/activescreen"]
+
+[workspace.package]
+version = "1.15.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+
+# Dependi reads dependency requirements from this manifest. Keep explicit
+# semver requirements here when third-party crates are introduced; do not use
+# wildcard (`*`) requirements or git sources.
+[workspace.dependencies]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
