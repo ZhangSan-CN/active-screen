@@ -4,8 +4,8 @@
 
 让 Windows 11 的每一块显示器都像独立屏幕一样工作。 · Make each monitor on Windows 11 behave like its own screen.
 
-> Rust 版（v1.15.0）：由原 C# 单文件实现移植而来，保持注册表键、互斥体名、注入标记、日志格式与外部集成契约完全兼容；托盘菜单为中文。
-> Rust port (v1.15.0) of the original single-file C# app, keeping full compatibility with its registry keys, mutex name, injected-input marker, log format and external integrations; tray menu is in Chinese.
+> Rust 版（v1.16.0）：由原 C# 单文件实现移植而来，保持注册表键、互斥体名、注入标记、日志格式与外部集成契约完全兼容；托盘菜单为中文。
+> Rust port (v1.16.0) of the original single-file C# app, keeping full compatibility with its registry keys, mutex name, injected-input marker, log format and external integrations; tray menu is in Chinese.
 
 ---
 
@@ -262,7 +262,7 @@ build.cmd
 ### 项目结构
 
 ```text
-Cargo.toml                  workspace 清单（version 1.15.0 / edition 2024 / MSRV 1.85）
+Cargo.toml                  workspace 清单（version 1.16.0 / edition 2024 / MSRV 1.85）
 Cargo.lock                  已提交的依赖锁文件
 rust-toolchain.toml         stable 工具链 + rustfmt + clippy
 .cargo/config.toml          x86_64-pc-windows-msvc 目标
@@ -570,7 +570,7 @@ Development aid: `ActiveScreen.exe --force-single-monitor` (or `ACTIVESCREEN_FOR
 ### Layout
 
 ```text
-Cargo.toml                  workspace manifest (v1.15.0 / edition 2024 / MSRV 1.85)
+Cargo.toml                  workspace manifest (v1.16.0 / edition 2024 / MSRV 1.85)
 Cargo.lock                  committed lockfile
 rust-toolchain.toml         stable toolchain + rustfmt + clippy
 .cargo/config.toml          x86_64-pc-windows-msvc target
