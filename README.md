@@ -20,6 +20,8 @@
 - **「Task view on cursor monitor」模组**（在本仓库 `windhawk/` 目录，供 Windhawk 使用）：让 Windows 自带的任务视图（三指上滑 / `Win`+`Tab`）在光标所在屏幕打开。
 - **PowerToys FancyZones**（可选）：让新应用默认打开在光标所在屏幕。
 
+其中 **ActiveScreen 本身是单个自包含程序**（Rust 编写，无 .NET、无第三方运行库或 DLL）：从 Release 下载 `ActiveScreen.exe` 双击即可运行，**不需要安装 Windhawk、PowerToys 或其他任何软件**。Windhawk 与 PowerToys 都是可选增强，不装时 `Win` 按屏打开与 ActiveScreen 自带的 `Alt+Tab` 切换器仍然工作。
+
 当只连接 **1 块屏幕**时，ActiveScreen 会自动全部关闭（包括关闭由它启动的 Windhawk 与 PowerToys），Windows 恢复到与未安装时完全一致的行为。
 
 | 操作 | Windows 原生 | 启用本方案后 |
@@ -51,22 +53,22 @@
 
 ## 快速开始（约 5 分钟）
 
-### 第 1 步：安装 ActiveScreen
+_最短只需 30 秒：下载 `ActiveScreen.exe` 双击运行即可。下面其余步骤均为可选增强。_
 
-1. 从本仓库 [最新 Release](https://github.com/ZhangSan-CN/active-screen/releases/latest) 下载 `ActiveScreen.zip` 并解压到任意目录（例如「下载」文件夹）。
-2. 在解压目录中右键 `setup.ps1` → **使用 PowerShell 运行**，或在 PowerShell 中执行：
+### 第 1 步：运行 ActiveScreen（必需，约 30 秒）
 
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File .\setup.ps1
-   ```
-
-3. 安装过程中任务栏会短暂消失约 1 秒（Explorer 重启），属正常现象。完成后，仅当连接 **2 块及以上屏幕**时，托盘区会出现 ActiveScreen 图标。
+1. 从本仓库 [最新 Release](https://github.com/ZhangSan-CN/active-screen/releases/latest) 下载 `ActiveScreen.exe`（约 450 KB）。
+2. 直接双击运行即可。它是单个自包含程序（Rust 编写，无 .NET、无第三方运行库或 DLL），**不需要先运行安装脚本，也不需要安装其他软件**；连接 **2 块及以上屏幕**时托盘区会出现 ActiveScreen 图标，只接 1 块屏时自动静默。
 
 > 程序未经代码签名，Windows SmartScreen 首次可能提示警告：选择「更多信息 → 仍要运行」，或自行[从源码构建](#从源码构建与验证)。
 
-### 第 2 步：安装 Windhawk 与「Alt+Tab per monitor」模组
+**可选（安装到用户目录并随 Windows 启动）**：若你克隆/下载了本仓库源码，可在仓库目录运行 `setup.ps1`。它会把 exe 复制到 `%LOCALAPPDATA%\ActiveScreen`、写入开机自启（`HKCU\...\Run`），并把任务栏设为「所有显示器显示任务栏、每个任务栏只显示本屏应用」（期间 Explorer 重启约 1 秒，属正常现象）；检测到已安装 Windhawk 时，还可选添加单屏自动关闭 Windhawk 模组的计划任务。**不运行 `setup.ps1` 也能正常使用**，只是程序留在下载目录、不开机自启、不改任务栏设置（可手动在 Windows 设置中调整）。开机自启也可稍后在托盘菜单勾选「随 Windows 启动」。
 
-这一步让 Windows **自带**的 `Alt+Tab` 与三指左右滑动出现在光标所在屏幕。
+### 第 2 步（可选增强）：安装 Windhawk 与「Alt+Tab per monitor」模组
+
+**这一步可以跳过**：不安装 Windhawk 时，`Win` 按屏打开照常工作，`Alt+Tab` 由 ActiveScreen 自带切换器接管（按光标所在屏幕过滤窗口，样式接近 Windows），托盘菜单也可开启按屏三指滑动；只是不使用 Windows 自带切换器的外观与动画，`Win`+`Tab`/三指上滑的任务视图也仍由 Windows 原生打开。
+
+如果希望 `Alt+Tab` 与三指左右滑动使用 Windows **自带**的切换器并出现在光标所在屏幕，再按下面步骤安装（可选）：
 
 1. 安装 [Windhawk](https://windhawk.net)（免费开源），或执行：
 
@@ -85,13 +87,15 @@
    | Alt+Tab: Windows to show | Cursor's monitor only |
 
 6. **推荐**：安装「Task view on cursor monitor」模组，让三指上滑 / `Win`+`Tab` 打开的光标屏任务视图。该模组不在 Windhawk 目录中，而在本仓库 [`windhawk/task-view-on-cursor-monitor.wh.cpp`](windhawk/task-view-on-cursor-monitor.wh.cpp)：打开该文件复制全部内容 → 在 Windhawk 点击 **Create a New Mod（新建模组）** → 全选示例代码（`Ctrl`+`A`）并粘贴 → **Compile Mod（编译模组）** → **Exit Editing Mode（退出编辑模式）**。它只改变任务视图显示的屏幕；单屏时不做任何事。
-7. 再运行一次 `setup.ps1`（加 `-SkipTaskbar` 可避免重启任务栏）：
+7. **仅当你使用了 `setup.ps1` 时**：再运行一次 `setup.ps1`（加 `-SkipTaskbar` 可避免重启任务栏）：
 
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\setup.ps1 -SkipTaskbar
    ```
 
    检测到 Windhawk 后，会向 Windows 申请**一次**管理员权限（点击「是」）。这样拔到单屏时 ActiveScreen 可以关闭 Windhawk，插回双屏时再启动它（点「否」其他功能仍可用，只是单屏时 Windhawk 保持运行）。Windhawk 会随 Windows 自启；ActiveScreen 数秒内发现模组后便把 `Alt+Tab` 完全交给它。
+
+   直接双击 exe 运行的用户无需此步：`Win` 与 `Alt+Tab` 功能不受影响，Windhawk 也照常工作；只是单屏时不会自动关闭 Windhawk 模组（ActiveScreen 自身仍会在单屏时停用钩子并隐藏托盘图标）。
 
 ### 第 3 步：确认触控板手势为 Windows 默认
 
@@ -105,13 +109,15 @@
 
 设置 → 系统 → 屏幕 → 多显示器设置 → 开启**记住窗口位置（基于显示器连接）**。
 
-完成。把光标移到第二块屏幕，按 `Win`、`Alt`+`Tab` 或三指左右滑动试试。
+完成。最小配置只需第 1 步（下载并双击 `ActiveScreen.exe`）；第 2 步与 PowerToys 都是可选增强。把光标移到第二块屏幕，按 `Win`、`Alt`+`Tab` 或三指左右滑动试试。
 
 ---
 
 ## 每一步具体改了什么
 
-**`setup.ps1`**（全部为当前用户级别，不修改系统级设置）：
+> 以下设置只有在你主动运行 `setup.ps1` 或安装可选组件时才会生效；仅下载并双击 `ActiveScreen.exe` 不会修改任务栏、触控板或开机启动项，只会在首次运行时创建 `HKCU\Software\ActiveScreen` 保存自身设置并写日志（`%LOCALAPPDATA%\ActiveScreen\activescreen.log`）。
+
+**`setup.ps1`**（可选；全部为当前用户级别，不修改系统级设置）：
 
 | 变更 | 位置 |
 | --- | --- |
@@ -201,7 +207,9 @@ Windows 没有「每屏独立桌面」：切换桌面（四指左右滑动或 `W
 
 ## 卸载
 
-1. **ActiveScreen**：移除程序、自启动项与设置；若 ActiveScreen 修改过触控板滑动，则恢复 Windows 的「切换应用并显示桌面」：
+1. **直接运行的 ActiveScreen.exe**：右键托盘图标 → **退出**，删除 `ActiveScreen.exe` 即可；如需清理自身设置与日志，可删除 `HKCU\Software\ActiveScreen` 和 `%LOCALAPPDATA%\ActiveScreen`。
+
+2. **用 `setup.ps1` 安装的 ActiveScreen**：移除程序、自启动项与设置；若 ActiveScreen 修改过触控板滑动，则恢复 Windows 的「切换应用并显示桌面」：
 
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\setup.ps1 -Uninstall
@@ -209,13 +217,13 @@ Windows 没有「每屏独立桌面」：切换桌面（四指左右滑动或 `W
 
    安装阶段写入的任务栏设置会保留。如需撤销：设置 → 个性化 → 任务栏 → 任务栏行为 → 「在所有任务栏上显示应用」→ **所有任务栏**。若添加过 Windhawk 计划任务，Windows 会再次请求权限；被关闭过的模组会先恢复再删除任务。
 
-2. **Windhawk 模组**：Windhawk → 对应模组 → **Remove（移除）**（或 **Disable（禁用）** 以保留安装）。要卸载 Windhawk 本体：设置 → 应用 → 安装的应用 → Windhawk → 卸载。
+3. **Windhawk 模组**（可选组件）：Windhawk → 对应模组 → **Remove（移除）**（或 **Disable（禁用）** 以保留安装）。要卸载 Windhawk 本体：设置 → 应用 → 安装的应用 → Windhawk → 卸载。
 
 ---
 
 ## 工作原理
 
-- **Rust 实现、零第三方 crate**：整个托盘程序由 Rust 编写，Win32/COM/UIA 绑定以精简的原生 FFI 声明在 `crates/activescreen/src/platform/`，JSON/正则/时间格式化由内置小工具完成。无 .NET 运行时、无第三方依赖、无动态库，构建产物为单个 `dist\ActiveScreen.exe`（约 416 KB），行为与注册表契约与原 C# 版一致。
+- **Rust 实现、零第三方 crate**：整个托盘程序由 Rust 编写，Win32/COM/UIA 绑定以精简的原生 FFI 声明在 `crates/activescreen/src/platform/`，JSON/正则/时间格式化由内置小工具完成。无 .NET 运行时、无第三方依赖、无动态库，构建产物为单个 `dist\ActiveScreen.exe`（约 450 KB），行为与注册表契约与原 C# 版一致。
 - **仅在多屏时工作**：启动及每次显示器变化时统计显示器数量；单屏时不安装任何钩子。
 - **键盘钩子**：`WH_KEYBOARD_LL` 运行在独立高优先级线程，回调只更新状态并投递事件，不会拖慢输入；每 10 分钟及解锁后重挂，防止 Windows 在系统卡顿后静默摘除钩子。
 - **在当前屏打开开始菜单**：光标在非主屏且独立按下 `Win` 时，先注入一个未使用的掩码键（`0xE8`）再抬起 `Win`，阻止 Windows 在主屏打开开始菜单；随后通过 UI Automation 找到该屏任务栏上的开始按钮并点击。若任务栏自动隐藏，会把光标停在屏幕边缘唤出后再还原。程序记住每个屏幕开始按钮的位置与布局指纹，任务栏刚开始滑入即可点击（约 0.1–0.15 秒）；窗口变化导致按钮可能移动时，下一次走一次谨慎路径（约 0.3 秒）。它会校验开始菜单是否真的打开，失败则重试一次；开始菜单已打开时把 `Win` 交还 Windows 用于关闭。
@@ -291,6 +299,7 @@ build.cmd                   构建并复制到 dist\ActiveScreen.exe
 
 ## 要求与限制
 
+- **安装与依赖**：单个 `ActiveScreen.exe`（约 450 KB），无 .NET / VC++ 运行库 / 第三方 DLL 依赖；Windows 11 x64 下载后直接双击即可运行，`setup.ps1`、Windhawk、PowerToys 均为可选。
 - Windows 11 扩展多屏（测试环境 26H2，双屏，自动隐藏任务栏）。Windows 10 可能可用，但未测试。
 - 仅独立 `Win` 键会被重定向；`Ctrl`+`Esc`、`Win`+`S` 与 Copilot 键仍在主屏打开。
 - 当前台为管理员权限应用时，使用 Windows 原生开始菜单与 `Alt+Tab`。
@@ -316,6 +325,8 @@ With an extended display, Windows treats your monitors as one big desk: the Star
 - **The free Windhawk mod "Alt+Tab per monitor"**: it moves Windows' *own* `Alt+Tab` and three-finger swipe switcher, with the same look and animation, to the monitor your cursor is on, showing only that monitor's windows.
 - **The "Task view on cursor monitor" mod** (in this repo, under `windhawk/`, for Windhawk): Windows' own Task view (three-finger swipe up, `Win`+`Tab`) opens on the monitor your cursor is on.
 - **PowerToys FancyZones** (optional): new apps open on the monitor your cursor is on.
+
+**ActiveScreen itself is a single self-contained exe** (written in Rust, no .NET, no third-party runtime or DLLs): download `ActiveScreen.exe` from the Release and double-click it — **no Windhawk, PowerToys or any other software has to be installed first**. Windhawk and PowerToys are optional enhancements; without them, per-screen `Win` and ActiveScreen's own `Alt+Tab` switcher still work.
 
 When you unplug down to **one screen**, ActiveScreen switches all of this off (it closes Windhawk and PowerToys too, if it started them) and Windows works exactly as it did before.
 
@@ -348,22 +359,24 @@ When you unplug down to **one screen**, ActiveScreen switches all of this off (i
 
 ## Quick setup (about 5 minutes)
 
-### Step 1: Install ActiveScreen
+_Shortest path: 30 seconds — download and double-click `ActiveScreen.exe`. The remaining steps are optional enhancements._
 
-1. Download `ActiveScreen.zip` from the [latest release](https://github.com/ZhangSan-CN/active-screen/releases/latest) and unzip it anywhere (for example your Downloads folder).
-2. In the unzipped folder, right-click `setup.ps1` and choose **Run with PowerShell**, or open PowerShell in that folder and run:
+---
 
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File .\setup.ps1
-   ```
+### Step 1: Run ActiveScreen (required, about 30 seconds)
 
-3. The taskbar disappears for a second while Explorer restarts. That's expected. When it finishes, a small ActiveScreen icon appears in the tray (only while two or more screens are connected).
+1. Download `ActiveScreen.exe` (about 450 KB) from the [latest release](https://github.com/ZhangSan-CN/active-screen/releases/latest).
+2. Double-click it. It is one self-contained program (written in Rust, no .NET, no third-party runtimes or DLLs) and **needs no installer and no other software**. With **two or more screens** connected a small ActiveScreen icon appears in the tray; with only one screen it stays quiet automatically.
 
 > The exe isn't code-signed, so Windows SmartScreen may warn you the first time. Choose **More info → Run anyway**, or [build it yourself](#build-and-verify-from-source).
 
-### Step 2: Install Windhawk and the "Alt+Tab per monitor" mod
+**Optional (install to your profile and start with Windows)**: if you cloned or downloaded the repo source, run `setup.ps1` from the repo folder. It copies the exe to `%LOCALAPPDATA%\ActiveScreen`, adds the autostart Run entry (`HKCU\...\Run`), and sets the taskbar to show on every display with each taskbar listing only its own screen's apps (Explorer restarts for about a second, which is expected). If Windhawk is installed, it can also add the scheduled tasks that switch Windhawk's mods off while only one screen is connected. **Running `setup.ps1` is not required** — without it the exe works from wherever you downloaded it, just without autostart or those taskbar tweaks (you can also enable "Start with Windows" later from the tray menu, or change the taskbar in Windows Settings).
 
-This is what puts Windows' own `Alt+Tab` and three-finger swipe on the screen you're using.
+### Step 2 (optional): Install Windhawk and the "Alt+Tab per monitor" mod
+
+**You can skip this step**: without Windhawk, per-screen `Win` still works and `Alt+Tab` uses ActiveScreen's built-in switcher (only the cursor screen's windows, in a Windows-like panel), and the tray menu can enable per-screen three-finger swipes. What you miss is Windows' *own* switcher look/animation, and `Win`+`Tab` / three-finger up Task view stays Windows' native primary-screen behavior.
+
+Install the Windhawk mods below only if you want Windows' **own** `Alt+Tab` and three-finger swipe switcher on the cursor's screen (and Task view there too):
 
 1. Install [Windhawk](https://windhawk.net) (free, open source). Either download it from the website, or run:
 
@@ -382,13 +395,15 @@ This is what puts Windows' own `Alt+Tab` and three-finger swipe on the screen yo
    | Alt+Tab: Windows to show | Cursor's monitor only |
 
 6. **Recommended**: install the **Task view on cursor monitor** mod, so a three-finger swipe up (or `Win`+`Tab`) opens Windows' own Task view on the screen your cursor is on. It's in this repo, not in Windhawk's catalog: open [`windhawk/task-view-on-cursor-monitor.wh.cpp`](windhawk/task-view-on-cursor-monitor.wh.cpp), copy all of it, then in Windhawk click **Create a New Mod**, select all the sample code (`Ctrl`+`A`), paste, click **Compile Mod**, then **Exit Editing Mode**. It only changes which screen Task view opens on; with one screen it does nothing.
-7. Run `setup.ps1` once more (add `-SkipTaskbar` so the taskbar doesn't restart):
+7. **Only if you used `setup.ps1`**: run `setup.ps1` once more (add `-SkipTaskbar` so the taskbar doesn't restart):
 
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\setup.ps1 -SkipTaskbar
    ```
 
    It sees Windhawk and asks Windows for permission **once** (click **Yes**). This lets ActiveScreen close Windhawk when you unplug down to one screen and start it again when you plug in ([details](#unplugging-and-plugging-in-a-monitor)). Click *No* and everything else still works; Windhawk just stays running with one screen. Windhawk starts with Windows by itself. ActiveScreen notices the mod within a few seconds and leaves `Alt+Tab` to it.
+
+   If you run `ActiveScreen.exe` directly without `setup.ps1`, skip this point: `Win` and `Alt+Tab` work the same and Windhawk runs as usual; the only difference is that with one screen Windhawk's mods are not switched off automatically (ActiveScreen itself still removes its hooks and hides its tray icon on one screen).
 
 ### Step 3: Check your touchpad gestures are Windows' default
 
@@ -402,13 +417,15 @@ Settings → Personalization → Taskbar → Taskbar behaviors → turn on **Aut
 
 Settings → System → Display → Multiple displays → turn on **Remember window locations based on monitor connection**.
 
-That's it. Try it: move the cursor to your second screen and press `Win`, `Alt`+`Tab`, or swipe left/right with three fingers.
+That's it. The minimum setup is just Step 1 (download and run `ActiveScreen.exe`); Step 2 and PowerToys are optional extras. Try it: move the cursor to your second screen and press `Win`, `Alt`+`Tab`, or swipe left/right with three fingers.
 
 ---
 
 ## What each step changes
 
-**`setup.ps1`** (all per user, nothing system-wide):
+> None of the changes below happen unless you run `setup.ps1` yourself or install optional components. Just downloading and running `ActiveScreen.exe` does not touch the taskbar, touchpad or startup entries; it only creates `HKCU\Software\ActiveScreen` for its own settings and writes `%LOCALAPPDATA%\ActiveScreen\activescreen.log`.
+
+**`setup.ps1`** (optional; all per user, nothing system-wide):
 
 | Change | Where |
 | --- | --- |
@@ -498,7 +515,9 @@ Windows has no separate desktops per screen: switching desktops (four-finger swi
 
 ## Uninstall
 
-1. **ActiveScreen**: removes the app, its autostart entry and its settings, and puts touchpad swipes back to Windows' *Switch apps and show desktop* if ActiveScreen had changed them:
+1. **A directly run ActiveScreen.exe**: right-click the tray icon → **Exit**, then delete `ActiveScreen.exe`. Optionally remove its own settings with `HKCU\Software\ActiveScreen` and its log folder `%LOCALAPPDATA%\ActiveScreen`.
+
+2. **ActiveScreen installed with `setup.ps1`**: removes the app, its autostart entry and its settings, and puts touchpad swipes back to Windows' *Switch apps and show desktop* if ActiveScreen had changed them:
 
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\setup.ps1 -Uninstall
@@ -506,13 +525,13 @@ Windows has no separate desktops per screen: switching desktops (four-finger swi
 
    The taskbar settings from setup are kept. To undo them: Settings → Personalization → Taskbar → Taskbar behaviors → *Show my taskbar apps on* → **All taskbars**. If the Windhawk tasks were added, Windows asks for permission once more to remove them; any mod they had turned off is turned back on first.
 
-2. **The Windhawk mods**: Windhawk → the mod → **Remove** (or **Disable** to keep it installed but off). To remove Windhawk itself: Settings → Apps → Installed apps → Windhawk → Uninstall.
+3. **The Windhawk mods** (optional component): Windhawk → the mod → **Remove** (or **Disable** to keep it installed but off). To remove Windhawk itself: Settings → Apps → Installed apps → Windhawk → Uninstall.
 
 ---
 
 ## How it works
 
-- **Rust, zero third-party crates**: the tray app is written in Rust, with Win32/COM/UIA bindings declared as minimal raw `extern "system"` FFI in `crates/activescreen/src/platform/`, and small in-tree helpers for JSON/regex/time formatting. No .NET runtime, no third-party dependencies, no extra DLLs — a single `dist\ActiveScreen.exe` (~416 KB) that preserves the original C# behavior and compatibility contracts.
+- **Rust, zero third-party crates**: the tray app is written in Rust, with Win32/COM/UIA bindings declared as minimal raw `extern "system"` FFI in `crates/activescreen/src/platform/`, and small in-tree helpers for JSON/regex/time formatting. No .NET runtime, no third-party dependencies, no extra DLLs — a single `dist\ActiveScreen.exe` (~450 KB) that preserves the original C# behavior and compatibility contracts.
 - **Only with two or more screens**: ActiveScreen counts monitors at start-up and on every display change. With one screen it installs no hooks at all.
 - **Keyboard hook**: a low-level keyboard hook (`WH_KEYBOARD_LL`) runs on its own high-priority thread and only flips a few flags and posts events, so typing is never slowed. It's re-armed every 10 minutes and after unlocking, because Windows silently drops hooks after some system stalls.
 - **Start on the current screen**: when `Win` is tapped on its own with the cursor on a non-main screen, an unused "mask" key (`0xE8`) is sent before the `Win` release so Windows doesn't open Start on the main screen. ActiveScreen then clicks the Start button on that screen's taskbar, found with UI Automation. If the taskbar is auto-hidden it holds the cursor on the screen edge so the taskbar slides in, then puts the cursor back. It checks that Start really opened and retries once if not. If Start is already open, the `Win` press is left to Windows so it closes. It remembers where each screen's Start button is and clicks as soon as the auto-hidden taskbar starts sliding in (about 0.1–0.15 s). After windows open or close on that screen the button may have moved, so the next press takes the careful path once (about 0.3 s).
@@ -588,6 +607,7 @@ The workspace has **no third-party crate dependencies**: all Win32/COM/UIA bindi
 
 ## Requirements and limitations
 
+- **Install & dependencies**: a single `ActiveScreen.exe` (about 450 KB), no .NET / VC++ runtime / third-party DLL dependencies. On Windows 11 x64 just download and double-click it; `setup.ps1`, Windhawk and PowerToys are all optional.
 - Windows 11 with an extended display (tested on 26H2, two monitors, auto-hidden taskbar). Windows 10 may work but isn't tested.
 - Only the plain `Win` key is redirected. `Ctrl`+`Esc`, `Win`+`S` and the Copilot key still open on the main screen.
 - While an app running as administrator is in front, Windows' own Start and Alt+Tab are used.
