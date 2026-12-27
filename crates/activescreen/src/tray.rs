@@ -127,9 +127,22 @@ impl Tray {
             add(MF_SEPARATOR, 0, "");
             add(MF_STRING, ID_EXIT, "退出");
 
-            let pos = GetMessagePos();
-            let x = (pos & 0xFFFF) as u16 as i16 as i32;
-            let y = ((pos >> 16) & 0xFFFF) as u16 as i16 as i32;
+            // Open the menu at the cursor (where the tray icon was clicked),
+            // like the original WinForms ContextMenuStrip did. GetMessagePos
+            // is not reliable here: the tray callback is sent rather than
+            // posted with a mouse position, so it can report the cursor
+            // position of some older message and put the menu far from the
+            // icon. Fall back to it only if GetCursorPos fails.
+            let mut pt = POINT::default();
+            let (x, y) = if GetCursorPos(&mut pt) != 0 {
+                (pt.x, pt.y)
+            } else {
+                let pos = GetMessagePos();
+                (
+                    (pos & 0xFFFF) as u16 as i16 as i32,
+                    ((pos >> 16) & 0xFFFF) as u16 as i16 as i32,
+                )
+            };
             SetForegroundWindow(self.hwnd);
             let cmd = TrackPopupMenuEx(
                 menu,
