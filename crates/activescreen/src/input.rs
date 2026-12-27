@@ -17,6 +17,7 @@ use std::sync::{Mutex, OnceLock};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppEvent {
     WinTapped,
+    CloseStart,
     SwitchBegin(bool),
     SwitchStep(i32),
     SwitchCommit,
@@ -401,14 +402,27 @@ fn on_up(k: &KBDLLHOOKSTRUCT) -> HookOutcome {
             && START_ENABLED.load(Ordering::Relaxed)
             && monitor::multi()
             && !foreground_elevated(st)
-            && safe_should_open_start_here()
+            && cursor_monitor() != primary_monitor()
         {
-            // Stop Start opening on the primary screen, then click it on this one.
-            return HookOutcome {
-                handled: true,
-                send_masked: Some(vk),
-                after_send_event: Some(AppEvent::WinTapped),
-            };
+            if start_or_search_open() {
+                // Start is open on this Win tap: dismiss it through the
+                // launcher, which also returns focus to the window the user
+                // came from. Letting Windows close it natively leaves focus on
+                // the taskbar (it stays up with a focus ring on Start).
+                return HookOutcome {
+                    handled: true,
+                    send_masked: Some(vk),
+                    after_send_event: Some(AppEvent::CloseStart),
+                };
+            }
+            if crate::start_launcher::find_secondary_taskbar(cursor_monitor()) != 0 {
+                // Stop Start opening on the primary screen, then click it on this one.
+                return HookOutcome {
+                    handled: true,
+                    send_masked: Some(vk),
+                    after_send_event: Some(AppEvent::WinTapped),
+                };
+            }
         }
         return HookOutcome::pass();
     }
@@ -429,19 +443,6 @@ fn on_up(k: &KBDLLHOOKSTRUCT) -> HookOutcome {
         };
     }
     HookOutcome::pass()
-}
-
-fn safe_should_open_start_here() -> bool {
-    // Mirrors TrayApp.ShouldOpenStartHere; must stay quick, it runs in the hook.
-    let monitor = cursor_monitor();
-    let primary = primary_monitor();
-    if monitor == primary {
-        return false; // Windows already opens Start there
-    }
-    if start_or_search_open() {
-        return false; // let Windows' own Win press close it
-    }
-    crate::start_launcher::find_secondary_taskbar(monitor) != 0
 }
 
 /// True while Start (or the search pane) is open and in front.

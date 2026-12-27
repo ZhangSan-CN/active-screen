@@ -151,6 +151,7 @@ fn dispatch_event(ev: AppEvent) {
                 (),
             );
         }
+        AppEvent::CloseStart => with_app(|app| app.launcher.close_start(), ()),
         AppEvent::SwitchBegin(reverse) => with_app(|app| app.switcher.begin(reverse), ()),
         AppEvent::SwitchStep(d) => with_app(|app| app.switcher.step(d), ()),
         AppEvent::SwitchCommit => with_app(|app| app.switcher.commit(), ()),

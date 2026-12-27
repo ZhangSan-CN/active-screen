@@ -33,13 +33,20 @@ struct KnownSpot {
     layout: String,
 }
 
+enum LauncherMsg {
+    /// Open Start on this monitor (Win tap on a secondary screen).
+    Open(HMONITOR),
+    /// Dismiss the open Start menu and give focus back (second Win tap).
+    CloseStart,
+}
+
 pub struct StartLauncher {
-    tx: Sender<HMONITOR>,
+    tx: Sender<LauncherMsg>,
 }
 
 impl StartLauncher {
     pub fn new() -> Self {
-        let (tx, rx) = mpsc::channel::<HMONITOR>();
+        let (tx, rx) = mpsc::channel::<LauncherMsg>();
         let _ = std::thread::Builder::new()
             .name("StartLauncher".into())
             .spawn(move || launcher_thread(rx));
@@ -47,7 +54,11 @@ impl StartLauncher {
     }
 
     pub fn open_start_on(&self, monitor: HMONITOR) {
-        let _ = self.tx.send(monitor);
+        let _ = self.tx.send(LauncherMsg::Open(monitor));
+    }
+
+    pub fn close_start(&self) {
+        let _ = self.tx.send(LauncherMsg::CloseStart);
     }
 }
 
@@ -68,18 +79,26 @@ pub fn find_secondary_taskbar(monitor: HMONITOR) -> HWND {
     }
 }
 
-fn launcher_thread(rx: mpsc::Receiver<HMONITOR>) {
+fn launcher_thread(rx: mpsc::Receiver<LauncherMsg>) {
     uia::co_initialize_mta();
     let Some(uia) = Uia::new() else {
         uia::co_uninitialize();
         return;
     };
     let mut known = prewarm(&uia);
-    while let Ok(monitor) = rx.recv() {
-        if monitor == 0 {
-            break;
+    // Window the user was in before Start opened: Start must be handed back
+    // to it when the second Win tap closes the menu.
+    let mut last_foreground: Option<HWND> = None;
+    while let Ok(msg) = rx.recv() {
+        match msg {
+            LauncherMsg::Open(monitor) => {
+                if monitor == 0 {
+                    break;
+                }
+                open(&uia, monitor, &mut known, &mut last_foreground);
+            }
+            LauncherMsg::CloseStart => close_start(&mut last_foreground),
         }
-        open(&uia, monitor, &mut known);
     }
     drop(known);
     drop(uia);
@@ -139,7 +158,12 @@ fn find_button(uia: &Uia, tray: HWND) -> Option<(Element, i32, i32)> {
     Some((button, dx, dy))
 }
 
-fn open(uia: &Uia, monitor: HMONITOR, known: &mut HashMap<HMONITOR, KnownSpot>) {
+fn open(
+    uia: &Uia,
+    monitor: HMONITOR,
+    known: &mut HashMap<HMONITOR, KnownSpot>,
+    last_foreground: &mut Option<HWND>,
+) {
     let total = Instant::now();
     let tray = find_secondary_taskbar(monitor);
     if tray == 0 {
@@ -151,6 +175,14 @@ fn open(uia: &Uia, monitor: HMONITOR, known: &mut HashMap<HMONITOR, KnownSpot>) 
     let Some(mi) = platform::monitor::monitor_info(monitor) else {
         return;
     };
+    // Remember the window the user came from. A Start menu opened through the
+    // UIA Toggle hands foreground back to the taskbar's input site when it
+    // closes, which leaves the taskbar focused (stays up with a focus ring on
+    // Start); CloseStart reactivates this window to clear that.
+    let previous = platform::window::foreground_window();
+    if previous != 0 && !foreground_is_start_host() {
+        *last_foreground = Some(previous);
+    }
 
     // Instant path: toggle the cached Start button of this monitor's taskbar.
     // The shell opens Start on that taskbar's monitor directly (no reveal, no
@@ -428,9 +460,47 @@ fn confirm_opened(tray: HWND, mi: &MONITORINFO, monitor: HMONITOR) -> bool {
     }
 }
 
-/// True when Start (or Search) owns the foreground window and that window is
-/// on `monitor`, which proves the menu opened on the screen the user asked.
-fn start_host_foreground_on(monitor: HMONITOR) -> bool {
+/// Second Win tap while Start is open: dismiss Start with Escape, then put the
+/// window the user came from back in front.
+///
+/// Start opened through `TogglePattern` dismisses to the taskbar's input site
+/// instead of the previous app, leaving keyboard focus on the Start button:
+/// an auto-hidden taskbar then stays up with a focus rectangle until another
+/// window is activated. Reactivating the previous window clears the focus and
+/// lets the taskbar slide back down. It also dismisses Start if Escape did not.
+fn close_start(last_foreground: &mut Option<HWND>) {
+    platform::input::send_escape();
+    let previous = last_foreground.take();
+    // The Start host keeps the foreground until its close animation finishes;
+    // activating the previous window while it is still animating out is
+    // ignored by the shell, so retry until it is really back in front.
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(900) {
+        if !foreground_is_start_host() {
+            let Some(previous) = previous else {
+                return;
+            };
+            if !platform::window::is_window(previous) {
+                return;
+            }
+            if platform::window::foreground_window() != previous {
+                platform::input::activate_window(previous);
+            }
+            if platform::window::foreground_window() == previous {
+                // A second activation after a short pause nudges the shell to
+                // re-evaluate its auto-hidden taskbar (otherwise the revealed
+                // taskbar can linger after Start closes).
+                std::thread::sleep(Duration::from_millis(60));
+                platform::input::activate_window(previous);
+                return;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// True when Start (or Search) owns the foreground window.
+fn foreground_is_start_host() -> bool {
     let fg = platform::window::foreground_window();
     if fg == 0 {
         return false;
@@ -438,14 +508,20 @@ fn start_host_foreground_on(monitor: HMONITOR) -> bool {
     let pid = platform::window::window_pid(fg);
     let path = platform::process::process_path(pid).unwrap_or_default();
     let name = platform::process::image_file_name_lower(&path);
-    let is_host = matches!(
+    matches!(
         name.as_str(),
         "startmenuexperiencehost.exe"
             | "searchhost.exe"
             | "searchapp.exe"
             | "shellexperiencehost.exe"
-    );
-    is_host && platform::monitor::monitor_from_window(fg) == monitor
+    )
+}
+
+/// True when Start (or Search) owns the foreground window and that window is
+/// on `monitor`, which proves the menu opened on the screen the user asked.
+fn start_host_foreground_on(monitor: HMONITOR) -> bool {
+    foreground_is_start_host()
+        && platform::monitor::monitor_from_window(platform::window::foreground_window()) == monitor
 }
 
 fn reveal_point(tray: HWND, monitor: HMONITOR) -> POINT {

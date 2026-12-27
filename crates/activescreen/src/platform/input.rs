@@ -3,7 +3,7 @@
 
 use super::window::{foreground_window, is_iconic, is_window};
 use super::*;
-use activescreen_core::keys::{MARKER, VK_LWIN, VK_MASK, VK_RWIN};
+use activescreen_core::keys::{MARKER, VK_ESCAPE, VK_LWIN, VK_MASK, VK_RWIN};
 
 pub fn key_down(vk: u16) -> bool {
     // SAFETY: no preconditions.
@@ -46,6 +46,15 @@ pub fn send_mouse_click() {
     let inputs = [
         INPUT::mouse(MOUSEEVENTF_LEFTDOWN, MARKER),
         INPUT::mouse(MOUSEEVENTF_LEFTUP, MARKER),
+    ];
+    send_inputs(&inputs);
+}
+
+/// Marked Escape tap: dismisses the Start / search pane.
+pub fn send_escape() {
+    let inputs = [
+        INPUT::key(VK_ESCAPE, 0, MARKER),
+        INPUT::key(VK_ESCAPE, KEYEVENTF_KEYUP, MARKER),
     ];
     send_inputs(&inputs);
 }
