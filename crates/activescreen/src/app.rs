@@ -307,6 +307,9 @@ pub fn run() {
     input::WANTED.store(multi, Ordering::SeqCst);
     input::start();
     with_app(|app| app.tray.set_visible(multi), ());
+    if settings::repair_autostart() {
+        logging::write("autostart: Run entry pointed at a missing exe, redirected to this one");
+    }
     logging::write(if multi {
         "started: two or more screens, active"
     } else {
