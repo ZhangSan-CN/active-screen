@@ -356,19 +356,33 @@ fn on_down(k: &KBDLLHOOKSTRUCT) -> bool {
         }
     }
 
-    if vk == VK_TAB
-        && alt
-        && !ctrl
-        && !st.win_held
-        && ALT_TAB_ENABLED.load(Ordering::Relaxed)
-        && monitor::multi()
-        && !windhawk::alt_tab_mod_on()
-        && !foreground_elevated(st)
-    {
-        SWITCHING.store(true, Ordering::SeqCst);
-        st.mask_alt_up = true;
-        fire(AppEvent::SwitchBegin(shift));
-        return swallow(st, vk);
+    if vk == VK_TAB && alt && !ctrl && !st.win_held {
+        let reason = if !ALT_TAB_ENABLED.load(Ordering::Relaxed) {
+            Some("turned off in the tray menu")
+        } else if !monitor::multi() {
+            Some("only one screen")
+        } else if windhawk::alt_tab_mod_on() {
+            Some("Windhawk Alt+Tab per monitor mod is on")
+        } else if foreground_elevated(st) {
+            Some("foreground window is elevated (administrator)")
+        } else {
+            None
+        };
+        if let Some(why) = reason {
+            let fg = window::foreground_window();
+            let pid = window::window_pid(fg);
+            let name = process::process_path(pid)
+                .map(|p| process::image_file_name_lower(&p))
+                .unwrap_or_default();
+            crate::logging::write(&format!(
+                "Alt+Tab: handed to Windows ({why}; fg={name} pid={pid})"
+            ));
+        } else {
+            SWITCHING.store(true, Ordering::SeqCst);
+            st.mask_alt_up = true;
+            fire(AppEvent::SwitchBegin(shift));
+            return swallow(st, vk);
+        }
     }
     false
 }

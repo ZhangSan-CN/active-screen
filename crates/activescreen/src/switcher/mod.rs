@@ -83,6 +83,10 @@ impl Switcher {
         kill_main_timer(TIMER_SHOW);
         set_main_timer(TIMER_SHOW, 50);
         set_main_timer(TIMER_ALTWATCH, 60);
+        crate::logging::write(&format!(
+            "Alt+Tab: own switcher ({} windows on cursor screen)",
+            self.items.len()
+        ));
     }
 
     pub fn step(&mut self, d: i32) {
