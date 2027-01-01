@@ -128,7 +128,7 @@ fn handle_menu(cmd: MenuCommand) {
         MenuCommand::OpenTouchpad => open_uri("ms-settings:devices-touchpad"),
         MenuCommand::OpenTaskbar => open_uri("ms-settings:taskbar"),
         MenuCommand::OpenDisplay => open_uri("ms-settings:display"),
-        MenuCommand::OpenProject => open_uri("https://github.com/suryanshranjan/active-screen"),
+        MenuCommand::OpenProject => open_uri("https://github.com/ZhangSan-CN/active-screen"),
         MenuCommand::Exit => post_quit(),
     }
 }
